@@ -15,23 +15,87 @@
 # skips the expensive model-retraining steps and just publishes/no-ops, instead of
 # redundantly retraining every model AND racing to git-push a conflicting binary
 # database file. Pass --force to bypass the skip and refresh anyway.
+#
+# If both machines committed a database anyway (e.g. one was offline), the branches have
+# diverged and git cannot merge a binary file itself. sync_with_remote() below merges
+# them, combining the live prediction history of both copies via pipeline/merge_db.py.
+# Anything it can't resolve fails the run and raises a desktop notification.
 
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
+DB=gold_forecast.duckdb
 LOG_FILE="$SCRIPT_DIR/logs/refresh_$(date +%Y%m%d_%H%M%S).log"
 mkdir -p "$SCRIPT_DIR/logs"
 
 exec > >(tee -a "$LOG_FILE") 2>&1
+
+on_exit() {
+    local status=$?
+    [ "$status" -eq 0 ] && return
+    echo "=== Refresh FAILED (exit $status): $(date) ==="
+    if command -v notify-send > /dev/null; then
+        notify-send -u critical "Gold forecast refresh failed" "See $LOG_FILE" || true
+    fi
+}
+trap on_exit EXIT
+
+# Bring this branch up to date with its upstream, merging if both sides have new commits.
+sync_with_remote() {
+    if ! git fetch --quiet; then
+        echo "[git] fetch failed (offline?) -- continuing with local database state."
+        return 0
+    fi
+    if git merge-base --is-ancestor '@{u}' HEAD; then
+        return 0
+    fi
+
+    # git is about to replace the database file. Fold any leftover write-ahead log into it
+    # first (this fails if another process is writing), then commit anything uncommitted.
+    python -c "import duckdb; duckdb.connect('$DB').close()"
+    if [ -n "$(git status --porcelain -- "$DB")" ]; then
+        git commit --quiet -m "Local data before sync: $(date +%Y-%m-%d)" -- "$DB"
+    fi
+
+    if git merge-base --is-ancestor HEAD '@{u}'; then
+        git merge --ff-only --quiet '@{u}'
+        return
+    fi
+
+    echo "[git] local and remote have diverged -- merging."
+    if ! git merge --no-ff --no-commit --quiet '@{u}'; then
+        if [ "$(git diff --name-only --diff-filter=U)" != "$DB" ]; then
+            git merge --abort 2> /dev/null || true
+            echo "[git] cannot merge automatically (more than the database conflicts). Resolve by hand."
+            return 1
+        fi
+        local tmp
+        tmp=$(mktemp -d)
+        git show ":1:$DB" > "$tmp/base.duckdb"
+        git show ":2:$DB" > "$tmp/ours.duckdb"
+        git show ":3:$DB" > "$tmp/theirs.duckdb"
+        if ! python pipeline/merge_db.py "$tmp/ours.duckdb" "$tmp/theirs.duckdb" "$tmp/merged.duckdb" \
+                --base "$tmp/base.duckdb"; then
+            git merge --abort
+            rm -rf "$tmp"
+            echo "[git] database merge failed. Resolve by hand."
+            return 1
+        fi
+        cp "$tmp/merged.duckdb" "$DB"
+        rm -rf "$tmp"
+        git add "$DB"
+    fi
+    git commit --quiet -m "Merge remote data refresh: $(date +%Y-%m-%d)"
+}
 
 echo "=== Gold Forecast Refresh Started: $(date) ==="
 
 source "$SCRIPT_DIR/venv/bin/activate"
 
 echo "[1/10] Pulling latest data (in case another machine already refreshed today)..."
-git pull --quiet || echo "[git] pull failed (offline or conflict?) -- continuing with local database state."
+sync_with_remote
 
 echo "[2/10] Collecting raw data..."
 python pipeline/collect.py
@@ -73,13 +137,20 @@ else
 fi
 
 echo "[10/10] Publishing updated data to GitHub..."
-if [ -n "$(git status --porcelain -- gold_forecast.duckdb)" ]; then
-    git add gold_forecast.duckdb
+if [ -n "$(git status --porcelain -- "$DB")" ]; then
+    git add "$DB"
     git commit -m "Automated daily data refresh: $(date +%Y-%m-%d)"
-    git push
+fi
+# Checked separately from the commit above so an earlier failed push gets retried.
+if [ "$(git rev-list --count '@{u}..HEAD')" -gt 0 ]; then
+    if ! git push; then
+        echo "[git] push rejected -- the other machine may have pushed meanwhile. Syncing and retrying once."
+        sync_with_remote
+        git push
+    fi
     echo "[publish] Pushed updated data to GitHub -- Streamlit Cloud will auto-redeploy."
 else
-    echo "[publish] No changes to gold_forecast.duckdb, nothing to push."
+    echo "[publish] Nothing new to push."
 fi
 
 echo "=== Refresh Complete: $(date) ==="
