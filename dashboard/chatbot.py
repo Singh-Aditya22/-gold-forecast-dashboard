@@ -7,7 +7,7 @@ imports used), Streamlit UI wrapper at the bottom. The core is testable from a t
 
     python -m dashboard.chatbot "what's the latest gold price?"
 
-The Ollama model is swappable via the OLLAMA_MODEL env var (default llama3.1:8b) -- this
+The Ollama model is swappable via the OLLAMA_MODEL env var (default qwen2.5:7b) -- this
 is also the seam where a stronger local model or a hosted API backend would plug in
 later, without touching the tools or the UI.
 """
@@ -33,7 +33,7 @@ except ImportError:
     ollama = None
     OLLAMA_AVAILABLE = False
 
-OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "llama3.1:8b")
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:7b")
 # Ollama's default context window (4096) silently truncates -- our system prompt alone is
 # ~1K tokens and tool results add up fast. Low temperature keeps tool calls / SQL reliable.
 OLLAMA_OPTIONS = {"num_ctx": 8192, "temperature": 0.2}
@@ -86,7 +86,7 @@ Instruments (exact keys):
 {_instrument_lines}
 Caveats: hdfc_gold_etf has history only since June 2023 (noisier stats); goldcase_etf has history only since March 2024 (shortest of any modeled instrument, noisiest stats); sbi_gold_nav is NAV-only with NO forecasts or technical features.
 
-Models: {_model_lines}. skill_score_vs_naive > 0 means the model beats the naive random-walk baseline (tomorrow = today) -- the honest bar in finance. Backtest scores test models frozen at end-2024 against 2025; the live track record logs real daily predictions -- they can disagree, and the live record matters more as it grows.
+Models: {_model_lines}. skill_score_vs_naive > 0 means the model beats the naive random-walk baseline (tomorrow = today) -- the honest bar in finance. Backtest scores test models frozen at end-2025 against 2026, one day ahead (Prophet forecasts the whole year). ridge uses the overnight gold-futures move and only predicts the NEXT trading day; its later forecast days repeat that price, so never present it as a long-range view; the live track record logs real daily predictions -- they can disagree, and the live record matters more as it grows.
 
 ## Dashboard pages (for "explain this page" questions)
 1. Overview -- normalized %-since-inception returns for all instruments on one chart (fair cross-instrument comparison) + correlation matrix of daily returns.
@@ -125,7 +125,7 @@ TOOLS = [
     {"type": "function", "function": {
         "name": "get_forecast_summary",
         "description": (
-            "Price forecasts from all 7 models for ONE instrument at a horizon, plus "
+            "Price forecasts from all 8 models for ONE instrument at a horizon, plus "
             "the cross-model consensus (how many say up/down/flat, median % change). "
             "Call when the user asks about future prices or investing over a time "
             "period. Not available for sbi_gold_nav."),
@@ -230,7 +230,7 @@ def _get_model_performance(instrument: str = None) -> str:
         if err := _check_instrument(instrument):
             return err
         scores = scores[scores["instrument"] == instrument]
-    lines = ["## Backtest scores (2025 holdout; skill > 0 beats the naive baseline)",
+    lines = ["## Backtest scores (2026 holdout; skill > 0 beats the naive baseline)",
              scores.round(4).to_markdown(index=False)]
     for inst in scores["instrument"].unique():
         live = queries.get_live_predictions(inst)

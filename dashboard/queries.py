@@ -21,7 +21,7 @@ ALL_INSTRUMENTS = list(INSTRUMENT_LABELS.keys())
 OHLCV_INSTRUMENTS = ["gold_futures", "goldbees_etf", "hdfc_gold_etf", "goldcase_etf"]
 
 # Every model predict.py generates a forecast for, per instrument.
-ALL_MODEL_NAMES = ["naive", "prophet", "arima", "xgboost", "lightgbm", "lstm", "ensemble"]
+ALL_MODEL_NAMES = ["naive", "prophet", "arima", "xgboost", "lightgbm", "lstm", "ridge", "ensemble"]
 
 
 def _con() -> duckdb.DuckDBPyConnection:
@@ -210,7 +210,7 @@ def get_live_predictions(instrument: str) -> pd.DataFrame:
     Real day-by-day forward-test track record for this instrument's best-choice model:
     what was predicted for a given trading day (logged the day before it happened),
     versus what actually happened, once known. Different from gold.model_scores, which
-    is a one-time backtest over the already-known 2025 holdout -- this accumulates live,
+    is a one-time backtest over the already-known 2026 holdout -- this accumulates live,
     one real row per trading day, going forward from whenever tracking started.
     """
     with _con() as con:

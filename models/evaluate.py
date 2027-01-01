@@ -23,13 +23,13 @@ from prophet import Prophet
 sys.path.insert(0, os.path.dirname(__file__))
 from common import (
     DB_PATH, SAVED_DIR, INSTRUMENTS, TEST_START, TEST_END, MACRO_COLS, FEATURE_COLS, TARGET_COL,
-    load_instrument_data, add_lag_features, load_model,
+    load_instrument_data, add_lag_features, load_model, OVERNIGHT_COLS, load_overnight_features,
 )
 import lstm_model
 
 warnings.filterwarnings("ignore")
 
-CANDIDATE_MODELS = ["prophet", "arima", "xgboost", "lightgbm", "lstm"]
+CANDIDATE_MODELS = ["prophet", "arima", "xgboost", "lightgbm", "lstm", "ridge"]
 
 
 def rmse(y_true, y_pred):
@@ -65,9 +65,20 @@ def predict_prophet(model: Prophet, test_df: pd.DataFrame) -> list:
     return forecast["yhat"].tolist()
 
 
-def predict_arima(model, test_df: pd.DataFrame) -> list:
-    exog = test_df[MACRO_COLS].values
-    return list(model.predict(n_periods=len(test_df), X=exog))
+def predict_arima(model, full_df: pd.DataFrame, test_df: pd.DataFrame) -> list:
+    """One day ahead with frozen coefficients: the fitted model is re-applied over the
+    actual history. (Forecasting the whole test year in one go, as before, is a far harder
+    task than the one-day naive baseline it was compared with.)"""
+    applied = model.arima_res_.apply(full_df["close_inr"].values, exog=full_df[MACRO_COLS].values)
+    return list(np.asarray(applied.fittedvalues)[test_df.index])
+
+
+def predict_ridge(model, con, instrument: str, test_df: pd.DataFrame) -> list:
+    X = load_overnight_features(con, instrument).set_index("date")
+    rows = X.reindex(test_df["date"])
+    if rows[OVERNIGHT_COLS].isna().any().any():
+        return []
+    return list(rows["prev"].values * np.exp(model.predict(rows[OVERNIGHT_COLS].values)))
 
 
 def predict_tree_model(model, full_df: pd.DataFrame, test_df: pd.DataFrame) -> list:
@@ -119,7 +130,9 @@ def evaluate_all() -> None:
             if model_name == "prophet":
                 y_pred = predict_prophet(load_model(instrument, "prophet"), test_df)
             elif model_name == "arima":
-                y_pred = predict_arima(load_model(instrument, "arima"), test_df)
+                y_pred = predict_arima(load_model(instrument, "arima"), full_df, test_df)
+            elif model_name == "ridge":
+                y_pred = predict_ridge(load_model(instrument, "ridge"), con, instrument, test_df)
             elif model_name == "lstm":
                 artifact = lstm_model.load_lstm(instrument)
                 y_pred = lstm_model.predict_at_dates(artifact, full_df, test_df["date"])
@@ -132,7 +145,7 @@ def evaluate_all() -> None:
 
             preds[model_name] = y_pred
 
-        member_names = [m for m in CANDIDATE_MODELS if m in preds]
+        member_names = [m for m in CANDIDATE_MODELS if m in preds and m != "prophet"]
         if member_names:
             preds["ensemble"] = np.mean([np.array(preds[m], dtype=float) for m in member_names], axis=0)
 

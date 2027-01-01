@@ -28,6 +28,7 @@ from common import (
     DB_PATH, SAVED_DIR, TRAIN_END, INSTRUMENTS, MACRO_COLS, FEATURE_COLS, TARGET_COL,
     DEFAULT_XGB_PARAMS, DEFAULT_LGBM_PARAMS,
     load_instrument_data, add_lag_features, save_model, save_best_params,
+    OVERNIGHT_COLS, load_ridge_training, fit_ridge,
 )
 import lstm_model
 
@@ -135,6 +136,22 @@ def tune_lightgbm(train_df):
     return search.best_estimator_, search.best_params_
 
 
+def tune_ridge(frame) -> dict:
+    """Pick alpha by expanding-window CV. Folds split on dates, not rows, because the
+    pooled ETF frame has several rows per date."""
+    dates = np.array(sorted(frame["date"].unique()))
+    scores = {}
+    for alpha in [1, 3, 10, 30, 100, 300, 1000, 3000, 10000]:
+        errors = []
+        for fit_idx, val_idx in TimeSeriesSplit(n_splits=4).split(dates):
+            fit = frame[frame["date"].isin(dates[fit_idx])]
+            val = frame[frame["date"].isin(dates[val_idx])]
+            pred = fit_ridge(fit, alpha).predict(val[OVERNIGHT_COLS].values)
+            errors.append(np.abs(pred - val["y"].values).mean())
+        scores[alpha] = np.mean(errors)
+    return {"alpha": min(scores, key=scores.get)}
+
+
 def train_all(instruments=None) -> None:
     instruments = instruments or INSTRUMENTS
     os.makedirs(SAVED_DIR, exist_ok=True)
@@ -165,6 +182,14 @@ def train_all(instruments=None) -> None:
         save_model(lgbm_model, instrument, "lightgbm")
         save_best_params(instrument, "lightgbm", lgbm_params)
         print(f"[train] Saved {instrument}__lightgbm.pkl — best params: {lgbm_params}")
+
+        print("[train] Tuning ridge (overnight-futures features)...")
+        frame = load_ridge_training(con, instrument)
+        frame = frame[frame["date"] <= TRAIN_END]
+        ridge_params = tune_ridge(frame)
+        save_model(fit_ridge(frame, ridge_params["alpha"]), instrument, "ridge")
+        save_best_params(instrument, "ridge", ridge_params)
+        print(f"[train] Saved {instrument}__ridge.pkl — best params: {ridge_params}")
 
         print("[train] Training LSTM...")
         lstm_artifact = lstm_model.train_lstm(train_df)

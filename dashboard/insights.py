@@ -232,7 +232,7 @@ def forecast_consensus(future_df: pd.DataFrame, last_close: float, horizon_days:
 
 def consensus_text(consensus: dict, horizon_label: str) -> str:
     """Plain-language summary of the consensus dict, with the two honesty caveats that
-    stop "X of 7 models" from overstating independence."""
+    stop "X of 8 models" from overstating independence."""
     n, up, down = consensus["n_models"], consensus["n_up"], consensus["n_down"]
     flat = consensus["n_flat"]
     med = consensus["median_pct_change"]
@@ -247,8 +247,8 @@ def consensus_text(consensus: dict, horizon_label: str) -> str:
     return (
         f"{lead} (median call across all models: **{med:+.1f}%**). Two of the votes aren't "
         f"independent: the naive baseline always says \"no change\" by construction, and the "
-        f"ensemble is just the average of the other six — so read this as context, not a poll "
-        f"of seven independent experts."
+        f"ensemble is just an average of the others (Prophet excluded) — so read this as context, not a poll "
+        f"of eight independent experts."
     )
 
 

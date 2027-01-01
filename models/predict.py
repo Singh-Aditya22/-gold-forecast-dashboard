@@ -34,6 +34,7 @@ from common import (
     DB_PATH, MACRO_COLS, FEATURE_COLS, load_instrument_data, business_days_forward,
     load_best_params, DEFAULT_XGB_PARAMS, DEFAULT_LGBM_PARAMS, log_return_clip_bounds,
     DAMPING_PHI, historical_daily_vol, random_walk_confidence_band,
+    OVERNIGHT_COLS, DEFAULT_RIDGE_PARAMS, load_overnight_features, load_ridge_training, fit_ridge,
 )
 from train import train_prophet, train_arima, train_xgboost, train_lightgbm
 import lstm_model
@@ -52,7 +53,12 @@ def train_production_tree_model(model_name: str, df: pd.DataFrame, instrument: s
 
 
 def forecast_prophet(model: Prophet, df: pd.DataFrame, forecast_days: int = FORECAST_DAYS) -> pd.DataFrame:
-    future = model.make_future_dataframe(periods=forecast_days)
+    # Business days, like every other model. Calendar days put weekend rows in the
+    # forecast, and "ensemble" on those dates was Prophet alone.
+    last = pd.to_datetime(df["date"]).max()
+    dates = list(pd.to_datetime(df["date"])) + list(pd.to_datetime(business_days_forward(last.date(), forecast_days)))
+    future = pd.DataFrame({"ds": dates})
+    future["ds"] = future["ds"].astype("datetime64[ns]")
 
     hist_macro = df[["date"] + MACRO_COLS].rename(columns={"date": "ds"})
     hist_macro["ds"] = pd.to_datetime(hist_macro["ds"]).dt.tz_localize(None)
@@ -133,7 +139,7 @@ def forecast_tree_model(model, df: pd.DataFrame, forecast_days: int = FORECAST_D
     sigma = historical_daily_vol(df)
 
     future_rows = []
-    price_window = list(df["close_inr"].tail(30))
+    price_window = list(df["close_inr"].tail(200))
     running_price = float(df["close_inr"].iloc[-1])
 
     for step, day in enumerate(business_days_forward(df["date"].max().date(), forecast_days), start=1):
@@ -197,6 +203,29 @@ def forecast_naive(df: pd.DataFrame, forecast_days: int) -> pd.DataFrame:
     return pd.concat([fitted, future_df], ignore_index=True)
 
 
+def forecast_ridge(con, instrument: str, df: pd.DataFrame, forecast_days: int = FORECAST_DAYS) -> pd.DataFrame:
+    """
+    Refit on everything known, then predict the next day from the overnight signal. That
+    signal only reaches one day ahead, so later days stay flat at the day-1 price.
+    """
+    params = load_best_params(instrument, "ridge", DEFAULT_RIDGE_PARAMS)
+    model = fit_ridge(load_ridge_training(con, instrument), params["alpha"])
+    X = load_overnight_features(con, instrument, include_next=True)
+    if not pd.isna(X["close"].iloc[-1]):
+        raise ValueError(f"no features for the next trading day of {instrument}")
+    prices = X["prev"].values * np.exp(model.predict(X[OVERNIGHT_COLS].values))
+    fitted = pd.DataFrame({"date": X["date"], "yhat": prices, "yhat_lower": None,
+                           "yhat_upper": None, "is_future": False}).iloc[:-1]
+    next_price = float(prices[-1])
+    sigma = historical_daily_vol(df)
+    future_dates = business_days_forward(df["date"].max().date(), forecast_days)
+    bands = [random_walk_confidence_band(next_price, step, sigma) for step in range(1, forecast_days + 1)]
+    future = pd.DataFrame({"date": pd.to_datetime(future_dates), "yhat": next_price,
+                           "yhat_lower": [b[0] for b in bands], "yhat_upper": [b[1] for b in bands],
+                           "is_future": True})
+    return pd.concat([fitted, future], ignore_index=True)
+
+
 def average_forecasts(members: dict) -> pd.DataFrame:
     """Simple average of already-computed member forecasts (fitted + future), by date —
     used for "ensemble" so it doesn't retrain every member a second time."""
@@ -241,8 +270,12 @@ def run_predictions() -> None:
         lstm_artifact = lstm_model.train_lstm(df)
         members["lstm"] = lstm_model.forecast_lstm(lstm_artifact, df, FORECAST_DAYS)
 
+        print(f"[predict] {instrument} → ridge")
+        members["ridge"] = forecast_ridge(con, instrument, df)
+
         print(f"[predict] {instrument} → ensemble")
-        members["ensemble"] = average_forecasts(members)
+        # Prophet is left out: it is several percent off and drags the average with it.
+        members["ensemble"] = average_forecasts({k: v for k, v in members.items() if k != "prophet"})
 
         for model_name, forecast_df in members.items():
             forecast_df = forecast_df.copy()

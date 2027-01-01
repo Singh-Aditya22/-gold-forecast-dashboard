@@ -29,19 +29,29 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(__file__))
 from common import DB_PATH, INSTRUMENTS, load_instrument_data, load_best_params, DEFAULT_XGB_PARAMS, DEFAULT_LGBM_PARAMS
+from common import OVERNIGHT_COLS, DEFAULT_RIDGE_PARAMS, load_overnight_features, load_ridge_training, fit_ridge
 from train import train_prophet, train_arima, train_xgboost, train_lightgbm
 import lstm_model
 import predict as predict_mod
 
-MEMBER_MODELS = ["naive", "prophet", "arima", "xgboost", "lightgbm", "lstm"]
+MEMBER_MODELS = ["naive", "prophet", "arima", "xgboost", "lightgbm", "lstm", "ridge"]
 MIN_TRAIN_ROWS = 90  # LSTM needs at least seq_len(30) + val_days(60) to fit meaningfully
 
 
-def _one_day_ahead(model_name: str, train_df: pd.DataFrame, instrument: str) -> float:
+def _one_day_ahead(con, model_name: str, train_df: pd.DataFrame, instrument: str) -> float:
     """Genuine walk-forward 1-step-ahead point forecast, using ONLY train_df (strictly
     before the day being predicted -- no lookahead)."""
     if model_name == "naive":
         return float(train_df["close_inr"].iloc[-1])
+
+    if model_name == "ridge":
+        target_after = train_df["date"].iloc[-1]
+        X = load_overnight_features(con, instrument)
+        target = X[X["date"] > target_after].iloc[[0]]
+        training = load_ridge_training(con, instrument)
+        training = training[training["date"] < target["date"].iloc[0]]
+        model = fit_ridge(training, load_best_params(instrument, "ridge", DEFAULT_RIDGE_PARAMS)["alpha"])
+        return float(target["prev"].iloc[0] * np.exp(model.predict(target[OVERNIGHT_COLS].values)[0]))
 
     if model_name == "prophet":
         model = train_prophet(train_df)
@@ -114,11 +124,11 @@ def backfill_predictions() -> None:
             member_preds = {}
             for m in MEMBER_MODELS:
                 try:
-                    member_preds[m] = _one_day_ahead(m, train_df, instrument)
+                    member_preds[m] = _one_day_ahead(con, m, train_df, instrument)
                 except Exception as e:
                     print(f"[backfill]   {target_date.date()} {m}: FAILED ({e}), skipping this model.")
             if member_preds:
-                member_preds["ensemble"] = float(np.mean(list(member_preds.values())))
+                member_preds["ensemble"] = float(np.mean([v for k, v in member_preds.items() if k != "prophet"]))
 
             for model_name, pred_price in member_preds.items():
                 abs_err = abs(actual_price - pred_price)

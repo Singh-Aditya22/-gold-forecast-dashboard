@@ -477,7 +477,7 @@ elif page == "Forecast":
                 lambda m: charts.MODEL_DISPLAY_NAMES.get(m, m))
             per_model_df.columns = ["Model", "Predicted (INR)", "Change (%)", "Direction"]
             st.dataframe(per_model_df.round(2), use_container_width=True, hide_index=True)
-        st.caption("Counts all 7 models regardless of which ones you chose to draw on the chart below.")
+        st.caption("Counts all 8 models regardless of which ones you chose to draw on the chart below.")
 
     with st.spinner("Loading forecast..."):
         hist_df = queries.get_prices(instrument, str(hist_start), str(hist_end))
@@ -552,7 +552,7 @@ elif page == "Forecast":
 elif page == "Model Comparison":
     st.title("Model Comparison")
     st.caption(
-        "Tested on a full year (Jan–Dec 2025) the models never saw during training. "
+        "Tested on a full year (Jan–Dec 2026) the models never saw during training. "
         "The bar chart below: shorter bars = smaller average error = better."
     )
     st.info(

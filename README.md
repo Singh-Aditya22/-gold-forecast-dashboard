@@ -10,10 +10,11 @@ models, and helps identify historical and predicted buying dips.
   Treasury yield) + mftool (SBI Gold Fund NAV)
 - **Storage:** DuckDB, medallion architecture (bronze → silver → gold schemas)
 - **Models:** Naive (random-walk baseline), Prophet, ARIMA (with macro exogenous
-  regressors), XGBoost, LightGBM (both hyperparameter-tuned), LSTM, and a simple ensemble
+  regressors), XGBoost, LightGBM (both hyperparameter-tuned), LSTM, Ridge on
+  overnight-futures features, and a simple ensemble
 - **Dashboard:** Streamlit + Plotly
 
-## Why a naive baseline is one of the 7 models
+## Why a naive baseline is one of the 8 models
 
 Daily asset prices behave close to a random walk — "tomorrow's price = today's price" is
 a genuinely hard benchmark to beat, and treating it as the accuracy bar (rather than an
@@ -22,6 +23,11 @@ every model's *skill score vs. this baseline*, not just its raw error, so a mode
 trusted if it actually adds value over doing nothing.
 
 ## Notable design decisions
+
+- **Overnight signal (ridge model):** COMEX gold closes after NSE, so the latest US session
+  is known before the Indian market opens. It is a one-day-ahead signal only, and most of
+  the move it predicts is already in the ETF's opening price, so a better error score is
+  not the same as a tradable edge.
 
 - **Return-space modeling, not price-level:** XGBoost/LightGBM/LSTM predict the next-day
   *return*, then reconstruct price by compounding — training directly on price level
@@ -85,12 +91,12 @@ One-time setup (Linux; Windows: use the installer from ollama.com/download):
 
 ```bash
 curl -fsSL https://ollama.com/install.sh | sh   # installs the Ollama server
-ollama pull llama3.1:8b                          # ~4.9GB, one time
+ollama pull qwen2.5:7b                           # ~4.7GB, one time
 pip install ollama tabulate                      # the Python client, in your venv
 ```
 
-- Default model is `llama3.1:8b`; override with the `OLLAMA_MODEL` env var (e.g.
-  `qwen2.5:7b` is a good alternative for SQL-heavy questions).
+- Default model is `qwen2.5:7b`; override with the `OLLAMA_MODEL` env var.
+  (`llama3.1:8b` sometimes returned only the disclaimer or a wrong figure in testing.)
 - An NVIDIA GPU makes it ~5x faster but is optional — CPU works.
 - Without Ollama, everything else still works: the Ask AI page just shows a setup notice.
   **Cloud deploys have no chat by design** (no GPU/server there) — the page says so.
@@ -128,7 +134,7 @@ settings" — that setting doesn't exist; ignore any old instructions saying oth
 - **Individual Instrument** — candlestick/line chart with technical indicators, forecast
   overlay, and a trend line for the selected window
 - **Dip Tracker** — historical and forecast-projected buying dips
-- **Forecast** — pick any of the 7 models, compare side by side, with confidence bands
+- **Forecast** — pick any of the 8 models, compare side by side, with confidence bands
 - **Model Comparison** — full accuracy/skill-score table
 - **SGB Calculator** — Sovereign Gold Bond return calculator
 - **Ask AI** — local-LLM chatbot over the database (see "Ask AI" section above)

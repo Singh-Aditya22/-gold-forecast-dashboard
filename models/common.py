@@ -15,9 +15,9 @@ from datetime import date, timedelta
 DB_PATH = os.path.join(os.path.dirname(__file__), "..", "gold_forecast.duckdb")
 SAVED_DIR = os.path.join(os.path.dirname(__file__), "saved")
 
-TRAIN_END = "2024-12-31"
-TEST_START = "2025-01-01"
-TEST_END = "2025-12-31"
+TRAIN_END = "2025-12-31"
+TEST_START = "2026-01-01"
+TEST_END = "2026-12-31"
 
 INSTRUMENTS = ["gold_futures", "goldbees_etf", "hdfc_gold_etf", "goldcase_etf"]
 
@@ -177,3 +177,77 @@ def load_best_params(instrument: str, model_name: str, default: dict) -> dict:
         return default
     with open(path) as f:
         return json.load(f)
+
+
+# ── Overnight-signal features (ridge model) ──────────────────────────────────
+# COMEX gold closes after NSE does, so the latest US session is known before the Indian
+# market opens and says a lot about where the ETF will close. Every feature for a row
+# dated t uses only this instrument's closes up to t-1 and US/FX data dated before t.
+ETF_INSTRUMENTS = ["goldbees_etf", "hdfc_gold_etf", "goldcase_etf"]
+OVERNIGHT_COLS = (
+    [f"ret{k}" for k in (1, 2, 5, 20)] + [f"ma{k}" for k in (5, 20, 50, 200)]
+    + ["vol20", "dd", "fut_ret", "fut_ret5", "gap5", "gap20",
+       "d_vix_close", "d_oil_close", "d_usd_index_close", "d_usdinr_close", "d_10y"]
+)
+DEFAULT_RIDGE_PARAMS = {"alpha": 10.0}
+
+
+def load_overnight_features(con, instrument: str, include_next: bool = False) -> pd.DataFrame:
+    """Columns: date, close, prev, y (log return) and OVERNIGHT_COLS. include_next adds a
+    row for the next business day (close/y unknown) to forecast from."""
+    def prices(name):
+        d = con.execute("SELECT date, close_inr FROM silver.prices "
+                        "WHERE instrument = ? AND close_inr IS NOT NULL ORDER BY date", [name]).fetchdf()
+        d["date"] = d["date"].astype("datetime64[ns]")
+        return d
+
+    d = prices(instrument)
+    if include_next:
+        nxt = pd.Timestamp(business_days_forward(d["date"].max().date(), 1)[0])
+        d = pd.concat([d, pd.DataFrame({"date": [nxt], "close_inr": [np.nan]})], ignore_index=True)
+        d["date"] = d["date"].astype("datetime64[ns]")
+    mac = con.execute("SELECT * FROM silver.macro_features ORDER BY date").fetchdf()
+    mac["date"] = mac["date"].astype("datetime64[ns]")
+    mac = mac.ffill()  # US holidays leave NULLs for some series
+
+    c = np.log(d["close_inr"])
+    p = c.shift(1)
+    X = pd.DataFrame({"date": d["date"], "close": d["close_inr"],
+                      "prev": d["close_inr"].shift(1), "y": c - p})
+    for k in (1, 2, 5, 20):
+        X[f"ret{k}"] = p - p.shift(k)
+    for k in (5, 20, 50, 200):
+        X[f"ma{k}"] = p - p.rolling(k, min_periods=min(k, 30)).mean()
+    X["vol20"] = p.diff().rolling(20).std()
+    X["dd"] = p - p.rolling(200, min_periods=30).max()
+
+    fut = prices("gold_futures").rename(columns={"close_inr": "fut"})
+    m = pd.merge_asof(d[["date"]], fut, on="date", allow_exact_matches=False)
+    m = pd.merge_asof(m, mac, on="date", allow_exact_matches=False)
+    lf = np.log(m["fut"])
+    X["fut_ret"] = lf.diff()
+    X["fut_ret5"] = lf.diff(5)
+    gap = lf - p
+    for k in (5, 20):
+        X[f"gap{k}"] = gap - gap.rolling(k).mean()
+    for col in ("vix_close", "oil_close", "usd_index_close", "usdinr_close"):
+        level = m[col]
+        X["d_" + col] = np.log(level.where(level > 0)).diff()
+    X["d_10y"] = m["us10y_yield_close"].diff()
+    return X.dropna(subset=OVERNIGHT_COLS).reset_index(drop=True)
+
+
+def load_ridge_training(con, instrument: str) -> pd.DataFrame:
+    """ETFs are trained pooled (they all track the same metal, and two of them have short
+    histories); gold futures trains on itself."""
+    names = ETF_INSTRUMENTS if instrument in ETF_INSTRUMENTS else [instrument]
+    frame = pd.concat([load_overnight_features(con, n) for n in names])
+    return frame.dropna(subset=["y"]).sort_values("date").reset_index(drop=True)
+
+
+def fit_ridge(frame: pd.DataFrame, alpha: float):
+    from sklearn.linear_model import Ridge
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
+    model = make_pipeline(StandardScaler(), Ridge(alpha=alpha))
+    return model.fit(frame[OVERNIGHT_COLS].values, frame["y"].values)

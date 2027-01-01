@@ -52,6 +52,7 @@ MODEL_COLORS = {
     "arima":    "#199e70",    # aqua
     "xgboost":  "#c98500",    # yellow
     "lightgbm": "#9085e9",    # violet
+    "ridge": "#2aa198",       # teal
     "lstm":     LSTM_COLOR,   # orange
     "ensemble": "#d55181",    # magenta
 }
@@ -61,6 +62,7 @@ MODEL_DISPLAY_NAMES = {
     "arima": "ARIMA",
     "xgboost": "XGBoost",
     "lightgbm": "LightGBM",
+    "ridge": "Ridge (next-day)",
     "lstm": "Trend-based estimate (LSTM model)",
     "ensemble": "Ensemble (average of all models)",
 }
